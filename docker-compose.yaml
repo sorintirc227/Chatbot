@@ -1,0 +1,44 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-faq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-faq}
+      POSTGRES_DB: ${POSTGRES_DB:-faq}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-faq}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Provided by the grader; read from the shell/.env, never committed.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY}
+      CHAT_MODEL: ${CHAT_MODEL:-gpt-5.4-mini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIMENSIONS: "1536"
+      EMBEDDING_BACKEND: openai
+      VECTOR_STORE: pgvector
+      SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-0.55}
+      API_TOKEN: ${API_TOKEN:-dev-token-change-me}
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-faq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-faq}
+      POSTGRES_DB: ${POSTGRES_DB:-faq}
+    ports:
+      - "8000:8000"
+    # The knowledge base is ingested out of band before serving (idempotent):
+    #   docker compose run --rm api python -m scripts.create_embeddings
+    # (script added in the embeddings-management milestone).
+
+volumes:
+  pgdata:

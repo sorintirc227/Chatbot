@@ -1,0 +1,125 @@
+"""Embedding-database management.
+
+A single :func:`sync_collection` does the real work — curate, diff against what is
+already stored (by ``content_hash``), embed only new or changed entries, and
+upsert them — and the three CLI scripts in ``scripts/`` are thin wrappers over it.
+
+On the scale of this challenge a full re-embed costs a fraction of a cent, so the
+hash-diff is not about saving money. It exists so re-ingestion is **idempotent**
+and, at production scale, avoids re-embedding unchanged rows — which matters for
+API rate limits and index availability, not price. Deletions are intentionally
+out of scope: entries removed from the source file are left in place ("update
+without deleting existing ones").
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from sqlalchemy import select, text
+
+from app.core.retrieval import PgVectorStore, content_hash
+from app.ingestion.cleaning import CuratedItem, curate, indexable, load_raw
+from app.ingestion.embed import build_records
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from sqlalchemy import Engine
+    from sqlalchemy.orm import Session
+
+    from app.core.providers import Embedder
+
+
+@dataclass(frozen=True)
+class SyncSummary:
+    """Outcome of a sync, including how many embeddings were actually computed."""
+
+    collection: str
+    new: int
+    changed: int
+    unchanged: int
+    embedded: int
+    dry_run: bool
+
+    def render(self) -> str:
+        prefix = "[dry-run] " if self.dry_run else ""
+        return (
+            f"{prefix}collection={self.collection!r} "
+            f"new={self.new} changed={self.changed} unchanged={self.unchanged} "
+            f"embeddings_computed={self.embedded} "
+            f"(skipped {self.unchanged} unchanged)"
+        )
+
+
+def ensure_schema(engine: Engine) -> None:
+    """Create the pgvector extension and tables if they do not exist."""
+    from app.db.models import Base
+
+    with engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    Base.metadata.create_all(engine)
+
+
+def load_indexable(source: Path | str) -> list[CuratedItem]:
+    """Curate ``source`` and return only the entries that should be indexed."""
+    curated, _report = curate(load_raw(source))
+    return indexable(curated)
+
+
+def _existing_hashes(session: Session, collection: str) -> dict[int, str]:
+    from app.db.models import KBEntry
+
+    rows = session.execute(
+        select(KBEntry.source_id, KBEntry.content_hash).where(KBEntry.collection == collection)
+    ).all()
+    return dict(rows)
+
+
+def plan(
+    items: list[CuratedItem], existing: dict[int, str]
+) -> tuple[list[CuratedItem], list[CuratedItem], list[CuratedItem]]:
+    """Split ``items`` into (new, changed, unchanged) against stored hashes."""
+    new: list[CuratedItem] = []
+    changed: list[CuratedItem] = []
+    unchanged: list[CuratedItem] = []
+    for item in items:
+        previous = existing.get(item.id)
+        if previous is None:
+            new.append(item)
+        elif previous != content_hash(item.embedding_text):
+            changed.append(item)
+        else:
+            unchanged.append(item)
+    return new, changed, unchanged
+
+
+def sync_collection(
+    embedder: Embedder,
+    session_factory: Callable[[], Session],
+    collection: str,
+    items: list[CuratedItem],
+    *,
+    dry_run: bool = False,
+) -> SyncSummary:
+    """Embed and upsert only new/changed entries; leave unchanged rows untouched."""
+    with session_factory() as session:
+        existing = _existing_hashes(session, collection)
+
+    new, changed, unchanged = plan(items, existing)
+    to_embed = new + changed
+
+    if not dry_run and to_embed:
+        records = build_records(embedder, to_embed)
+        PgVectorStore(session_factory, collection).upsert(records)
+
+    return SyncSummary(
+        collection=collection,
+        new=len(new),
+        changed=len(changed),
+        unchanged=len(unchanged),
+        embedded=0 if dry_run else len(to_embed),
+        dry_run=dry_run,
+    )

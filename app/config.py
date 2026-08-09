@@ -1,0 +1,91 @@
+"""Application configuration.
+
+All settings are read from the environment (or a local ``.env`` file) via
+``pydantic-settings``. Secrets are wrapped in :class:`~pydantic.SecretStr` so
+they are never accidentally logged or serialised.
+
+Settings are exposed through :func:`get_settings`, a cached accessor. This
+keeps the module importable without a populated environment (important for
+tests) and matches the FastAPI dependency-injection idiom, where routes depend
+on ``get_settings`` and tests can override it.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed application settings, populated from the environment/``.env``."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- OpenAI / LangChain -------------------------------------------------
+    openai_api_key: SecretStr = Field(
+        ...,
+        description="OpenAI API key. Supplied by the environment; never committed.",
+    )
+    # Backend selectors decouple the app from concrete providers. Production
+    # defaults to OpenAI + pgvector; tests and offline dev use "stub" + "memory".
+    embedding_backend: Literal["openai", "stub"] = "openai"
+    chat_backend: Literal["openai", "fake"] = "openai"
+    vector_store: Literal["pgvector", "memory"] = "memory"
+    embedding_model: str = "text-embedding-3-small"
+    # Coupled to ``embedding_model``: text-embedding-3-small emits 1536-dim
+    # vectors, which fixes the pgvector column width. Changing the model implies
+    # a re-embed (see scripts/) and possibly a schema migration.
+    embedding_dimensions: int = 1536
+    # Must be one of the challenge's allowed chat models. Override via CHAT_MODEL
+    # if the allowed list differs from this default.
+    chat_model: str = "gpt-5.4-mini"
+    llm_temperature: float = 0.0
+
+    # --- Retrieval / routing ------------------------------------------------
+    # Cosine *similarity* in [0, 1] (higher = more similar). Retrieval computes
+    # similarity = 1 - cosine_distance. Calibrated with eval/evaluate.py against
+    # the golden dataset using text-embedding-3-small: 0.55 gives precision 1.0
+    # (no false local matches) at recall 0.87 — a precision-first choice, since a
+    # confidently wrong KB answer is worse than falling through to the LLM. The
+    # residual recall gap is absorbed by the grounded relevance check.
+    similarity_threshold: float = Field(0.55, ge=0.0, le=1.0)
+    top_k: int = 5
+    # Decision: local hits are re-phrased against the user's wording via grounded
+    # generation (RAG). Set False to return the stored answer verbatim instead.
+    personalize_local_answers: bool = True
+
+    # --- Database (pgvector) ------------------------------------------------
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_user: str = "faq"
+    postgres_password: SecretStr = SecretStr("faq")
+    postgres_db: str = "faq"
+
+    # --- API auth (bonus 1) -------------------------------------------------
+    api_token: SecretStr = SecretStr("dev-token-change-me")
+
+    # --- App ----------------------------------------------------------------
+    app_name: str = "Semantic FAQ Assistant"
+    log_level: str = "INFO"
+
+    @property
+    def database_url(self) -> str:
+        """SQLAlchemy DSN using the psycopg (v3) driver."""
+        return (
+            f"postgresql+psycopg://{self.postgres_user}:"
+            f"{self.postgres_password.get_secret_value()}@"
+            f"{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a process-wide cached :class:`Settings` instance."""
+    return Settings()  # env-populated; pydantic-settings supplies required fields
