@@ -204,6 +204,26 @@ doubles (a deterministic hashing stub embedder; LangChain's own
 `FakeListChatModel`) plug into the same interfaces, which is what keeps the test
 suite hermetic and quota-free.
 
+### Model choice
+
+`gpt-5.4-mini` was chosen over the available `gpt-5.4` and `gpt-5.4-nano`. The
+chat model's three jobs here — a binary scope classification, a grounded rephrase
+constrained to retrieved context, and a general fallback answer — reward reliable
+instruction-following rather than frontier reasoning. Instruction-following is
+load-bearing in particular because the scope gate and the relevance check are
+parsed by strict token equality, so a model that answers "Yes, IN_SCOPE" instead
+of `IN_SCOPE` fails closed. The larger model would consume a rate-limited quota
+for no measurable gain at this scale; the smaller one is a weaker bet on that
+token discipline.
+
+`text-embedding-3-small` was likewise kept over `text-embedding-3-large`.
+Retrieval@1 is already at ceiling on the evaluation set (see Evaluation), so the
+larger model has no headroom to improve on; its 3072 dimensions would double
+storage, widen the pgvector column, and slow search for no measurable benefit on
+a 31-entry corpus. Both choices are cheap to revisit — the embedding model and
+its dimensionality are single settings, and changing them implies a re-embed via
+the management scripts.
+
 ---
 
 ## Guardrails
