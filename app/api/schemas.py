@@ -7,7 +7,7 @@ which matters both for cost and for the "exploitive inputs" threat model.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class AskRequest(BaseModel):
@@ -19,6 +19,21 @@ class AskRequest(BaseModel):
         max_length=2000,
         description="The natural-language question to answer.",
     )
+
+    @field_validator("user_question")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        """Strip surrounding whitespace and reject blank input.
+
+        ``min_length`` alone admits strings such as ``" "``, which would then
+        cost an embedding call and probably a scope-gate call to establish that
+        there is nothing to answer. Rejecting them here keeps that work
+        unspent and returns a 422 instead.
+        """
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Question must contain non-whitespace characters.")
+        return stripped
 
 
 class AskResponse(BaseModel):

@@ -12,8 +12,10 @@ implemented level of abstraction"). Two implementations are shipped:
   meaningful vectors (feature hashing over tokens) so retrieval behaviour can be
   asserted without network calls or API-quota spend.
 
-The chat/LLM provider is introduced in a later step; it will live behind an
-analogous interface in this module.
+The chat/LLM provider lives behind an analogous seam in this module:
+:func:`build_chat_model` returns a LangChain ``BaseChatModel`` (``ChatOpenAI`` in
+production, ``FakeListChatModel`` offline), so swapping chat provider touches one
+factory.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol, TypeVar, runtime_checkable
 
 from app.core.exceptions import ProviderError
 
@@ -31,6 +34,8 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+_T = TypeVar("_T")
 
 # The stub keys on content words only; hashing ubiquitous function words would
 # create spurious similarity between unrelated texts. This keeps the test double
@@ -161,11 +166,26 @@ class OpenAIEmbedder:
                 )
         return vectors
 
+    @staticmethod
+    def _call(operation: Callable[[], _T]) -> _T:
+        """Run an embedding API call, translating failures into ProviderError.
+
+        This mirrors the chat-model boundary in the router: authentication
+        errors, rate limits, timeouts and outages must surface as an upstream
+        problem (502), not as an unhandled defect (500).
+        """
+        try:
+            return operation()
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"Embedding request failed: {exc}") from exc
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._check(self._client.embed_documents(texts))
+        return self._check(self._call(lambda: self._client.embed_documents(texts)))
 
     def embed_query(self, text: str) -> list[float]:
-        return self._check([self._client.embed_query(text)])[0]
+        return self._check([self._call(lambda: self._client.embed_query(text))])[0]
 
 
 def build_embedder(settings: Settings) -> Embedder:

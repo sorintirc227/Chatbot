@@ -1,0 +1,46 @@
+# Keep the build context small and free of anything sensitive.
+#
+# Note: pyproject.toml, README.md, app/, scripts/ and data/ are all copied by the
+# Dockerfile and must NOT be excluded here (the build reads README.md as the
+# package long-description, so excluding it would break `pip install .`).
+
+# Secrets and local environment (never send to the daemon; .env.example is kept
+# because it is documentation, not a secret).
+.env
+*.env
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# Version control and CI
+.git
+.gitignore
+.github
+
+# Virtual environments and Python artefacts
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+
+# Tool caches
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Not needed at runtime: the test suite and the evaluation harness are developer
+# tooling, exercised in CI rather than inside the image.
+tests
+eval
+
+# Editor and OS noise
+.DS_Store
+.idea
+.vscode

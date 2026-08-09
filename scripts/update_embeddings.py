@@ -1,8 +1,9 @@
 """Incrementally update embeddings for a collection.
 
 Embeds only entries that are new or whose content changed; unchanged entries are
-skipped and existing rows are never deleted. Use --dry-run to preview the diff
-without embedding or writing.
+skipped and existing rows are never deleted. A change of embedding model or
+dimensionality also counts as a change, since it invalidates stored vectors.
+Use --dry-run to preview the diff, or --force-reembed to rebuild regardless.
 
     python -m scripts.update_embeddings [--collection default] [--source PATH] [--dry-run]
 """
@@ -24,6 +25,11 @@ def main() -> None:
     parser.add_argument("--collection", default="default")
     parser.add_argument("--source", default=str(DEFAULT_KB_PATH))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--force-reembed",
+        action="store_true",
+        help="Re-embed every entry, even if unchanged (does not delete rows).",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -33,7 +39,13 @@ def main() -> None:
     ensure_schema(get_engine())
     items = load_indexable(args.source)
     summary = sync_collection(
-        embedder, get_sessionmaker(), args.collection, items, dry_run=args.dry_run
+        embedder,
+        get_sessionmaker(),
+        args.collection,
+        items,
+        settings=settings,
+        dry_run=args.dry_run,
+        force=args.force_reembed,
     )
     print(summary.render())
 

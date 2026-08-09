@@ -71,3 +71,25 @@ jobs:
           # Re-running must embed nothing: proves the hash-diff is working.
           python -m scripts.update_embeddings | tee /tmp/update.log
           grep -q "embeddings_computed=0" /tmp/update.log
+          # Changing the embedding model must invalidate every row, even though
+          # the FAQ text is untouched.
+          EMBEDDING_MODEL=some-other-model python -m scripts.update_embeddings --dry-run \
+            | tee /tmp/swap.log
+          grep -q "changed=31" /tmp/swap.log
+
+  docker:
+    name: Build image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Builds the submitted Dockerfile so its base image cannot drift away from
+      # `requires-python`, and so the packaging of the faq-* entry points stays
+      # verified.
+      - name: Build image
+        run: docker build -t semantic-faq-assistant:ci .
+
+      - name: Console entry points are installed and importable
+        run: |
+          docker run --rm semantic-faq-assistant:ci \
+            python -c "import scripts.create_embeddings, app.main; print('packaging OK')"

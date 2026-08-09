@@ -29,7 +29,9 @@ def main() -> None:
 
     ensure_schema(get_engine())
     items = load_indexable(args.source)
-    summary = sync_collection(embedder, get_sessionmaker(), args.collection, items)
+    summary = sync_collection(
+        embedder, get_sessionmaker(), args.collection, items, settings=settings
+    )
     print(summary.render())
 
 

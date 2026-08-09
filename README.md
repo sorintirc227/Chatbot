@@ -154,8 +154,44 @@ follows:
   question + answer together keeps these retrievable from natural phrasings. This
   choice is measured, not asserted — see the eval evidence below.
 - **Sensitive-reference flags**: several answers embed planted artefacts (an
-  API-key pattern, contact emails). They are flagged as metadata; the grounded
-  prompt then treats retrieved content strictly as data (see Guardrails).
+  API-key pattern, contact emails). Curation detects these and reports them in
+  the ingestion summary. This is an **ingestion-time audit signal**, not runtime
+  metadata: it is not persisted to the database, because nothing at query time
+  consumes it — the protection at runtime is structural, with the grounded prompt
+  treating all retrieved content strictly as data (see Guardrails). Persisting
+  the flag would only be worthwhile if the prompt varied its framing for entries
+  carrying sensitive references, which is a plausible extension rather than
+  current behaviour.
+
+### Retrieval depth
+
+`TOP_K` is **1**: only the best match is considered. Retrieval accuracy@1 is at
+ceiling on the evaluation set and competing entries are well separated, so a
+rerank stage would add LLM calls and a candidate-blending risk for no measurable
+gain. Retrieving five candidates and using one — as an earlier revision did —
+would merely imply a capability that does not exist.
+
+The natural extension, if the knowledge base grows enough for semantic
+collisions to matter, is deliberately *not* a sequential walk down the candidate
+list (that costs one LLM call per candidate). It is a **single batched call**
+that passes the shortlisted entries together and asks the model to select the one
+that actually answers the question, returning a structured `{selected_id,
+answer}` validated against the shortlist and forbidden from combining entries.
+That costs the same one call as today, and lets the model *compare* candidates
+rather than judge them in isolation — which is what the near-duplicate pairs need.
+
+The interesting consequence is that the threshold would change role: instead of
+deciding what to answer with, it would become a cheap recall floor (~0.40) for
+building the shortlist, with the relevance check supplying precision. That would
+recover the recall deliberately given up at 0.55 without reintroducing false
+local matches.
+
+The evaluation harness deliberately retrieves deeper than the runtime setting
+(`--top-k`, default 5) and reports **recall@k** and the tightest **top-1 vs top-2
+margins**, because those are the measurements that justify the runtime value: if
+the expected entry never appears at ranks 2–5 when rank 1 is wrong, a reranker
+has nothing to work with, and if margins are wide there is nothing to
+disambiguate.
 
 ### The semantic router (two axes, not one threshold)
 
@@ -267,14 +303,29 @@ Three scripts (also installed as `faq-create-embeddings`, `faq-update-embeddings
 python -m scripts.create_embeddings                              # initial build
 python -m scripts.update_embeddings --dry-run                    # preview the diff
 python -m scripts.update_embeddings                              # apply changes
+python -m scripts.update_embeddings --force-reembed              # rebuild vectors
 python -m scripts.add_collection --collection billing --source path/to/other.json
 ```
 
-Each entry stores a `content_hash` of its embedding text. On update, entries are
-diffed into new / changed / unchanged, and **only new or changed entries are
-embedded**; unchanged rows are skipped and existing rows are never deleted. A
-verified run after editing a single answer reports, e.g.,
+Each entry stores a `content_hash` covering both its embedding text **and** a
+fingerprint of the embedding configuration (backend, model, dimensionality). On
+update, entries are diffed into new / changed / unchanged, and **only new or
+changed entries are embedded**; unchanged rows are skipped and existing rows are
+never deleted. A verified run after editing a single answer reports, e.g.,
 `new=0 changed=1 unchanged=30 embeddings_computed=1`.
+
+Including the configuration in the hash matters for the provider-swap story
+above: hashing the text alone would make a model change invisible to the sync —
+the FAQ wording would be unchanged, every row would look current, and the store
+would silently keep vectors from the previous model, which are not comparable to
+newly embedded queries. Changing `EMBEDDING_MODEL` therefore marks every row
+stale, and `--force-reembed` rebuilds regardless (still without deleting rows).
+
+**Changing dimensionality is a migration, not just a re-embed.** The pgvector
+column width is fixed at table creation; `create_all()` creates missing tables
+but will not alter an existing column. `ensure_schema` fails loudly if the
+configured dimensionality disagrees with the table, and the collection must be
+migrated or recreated before re-embedding.
 
 A note on scope: at this KB's size a full re-embed costs a fraction of a cent, so
 the hash-diff is **not** about saving money. It exists so re-ingestion is
@@ -297,6 +348,10 @@ queries).
 - **Threshold sweep** — treating "is there a confident local match?" as a binary
   decision, sweep the threshold and report precision / recall / F1, then
   recommend a cutoff. This is exactly what calibrates `SIMILARITY_THRESHOLD`.
+- **Recall@k and rank margins** — how often the expected entry appears anywhere
+  in the top *k*, and how tightly the best and second-best candidates are
+  separated. These justify the runtime `TOP_K` (see Retrieval depth): they show
+  whether a rerank stage would have anything to work with.
 
 The harness is embeddings-only (no chat calls), so calibration is quota-light and
 deterministic; run it with `EMBEDDING_BACKEND=stub` for a smoke test or

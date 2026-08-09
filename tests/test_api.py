@@ -28,6 +28,25 @@ def test_empty_question_is_unprocessable(client: TestClient, auth_header: dict[s
     assert response.status_code == 422
 
 
+def test_whitespace_only_question_is_unprocessable(
+    client: TestClient, auth_header: dict[str, str]
+) -> None:
+    """min_length alone admits " "; blank input must not reach the providers."""
+    for blank in ("   ", "\t", "\n  \n"):
+        response = client.post("/ask-question", json={"user_question": blank}, headers=auth_header)
+        assert response.status_code == 422, blank
+
+
+def test_question_is_stripped_before_use(client: TestClient, auth_header: dict[str, str]) -> None:
+    response = client.post(
+        "/ask-question",
+        json={"user_question": "  restore my account to its default settings  "},
+        headers=auth_header,
+    )
+    assert response.status_code == 200
+    assert response.json()["source"] == "local"
+
+
 def test_local_match_is_returned(client: TestClient, auth_header: dict[str, str]) -> None:
     response = client.post(
         "/ask-question",
@@ -97,3 +116,34 @@ def test_off_topic_question_is_refused(client: TestClient, auth_header: dict[str
     body = response.json()
     assert body["source"] == "refused"
     assert "cannot answer" in body["answer"].lower()
+
+
+def test_embedding_provider_failure_returns_502(
+    client: TestClient, auth_header: dict[str, str]
+) -> None:
+    """Embedding outages are upstream problems, not defects: 502, never 500."""
+    from app.api.deps import get_embedder
+    from app.core.exceptions import ProviderError
+
+    class _FailingEmbedder:
+        @property
+        def dimensions(self) -> int:
+            return 8
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            raise ProviderError("simulated embedding outage")
+
+        def embed_query(self, text: str) -> list[float]:
+            raise ProviderError("simulated embedding outage")
+
+    client.app.dependency_overrides[get_embedder] = lambda: _FailingEmbedder()
+    try:
+        response = client.post(
+            "/ask-question",
+            json={"user_question": "how do I reset my password"},
+            headers=auth_header,
+        )
+    finally:
+        client.app.dependency_overrides.clear()
+
+    assert response.status_code == 502

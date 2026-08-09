@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Engine
     from sqlalchemy.orm import Session
 
+    from app.config import Settings
     from app.core.providers import Embedder
 
 
@@ -70,7 +71,10 @@ def ensure_schema(engine: Engine) -> None:
         raise ValueError(
             f"Embedding dimension mismatch: settings={configured} but the table "
             f"column is {EMBEDDING_DIM}. Set EMBEDDING_DIMENSIONS in the "
-            f"environment before import so both agree."
+            f"environment before import so both agree. Note that changing the "
+            f"dimensionality of an existing table is a schema migration: "
+            f"create_all() only creates missing tables, it will not alter the "
+            f"vector column, so the collection must be migrated or recreated."
         )
 
     with engine.begin() as connection:
@@ -82,6 +86,18 @@ def load_indexable(source: Path | str) -> list[CuratedItem]:
     """Curate ``source`` and return only the entries that should be indexed."""
     curated, _report = curate(load_raw(source))
     return indexable(curated)
+
+
+def embedding_fingerprint(settings: Settings) -> str:
+    """Identify the embedding configuration a stored vector was produced with.
+
+    Any change here (backend, model, dimensionality) invalidates existing
+    vectors, because the same text embedded by a different model is a different
+    vector and is not comparable to its neighbours.
+    """
+    return (
+        f"{settings.embedding_backend}|{settings.embedding_model}|{settings.embedding_dimensions}"
+    )
 
 
 def _existing_hashes(session: Session, collection: str) -> dict[int, str]:
@@ -96,9 +112,18 @@ def _existing_hashes(session: Session, collection: str) -> dict[int, str]:
 
 
 def plan(
-    items: list[CuratedItem], existing: dict[int, str]
+    items: list[CuratedItem],
+    existing: dict[int, str],
+    fingerprint: str = "",
+    *,
+    force: bool = False,
 ) -> tuple[list[CuratedItem], list[CuratedItem], list[CuratedItem]]:
-    """Split ``items`` into (new, changed, unchanged) against stored hashes."""
+    """Split ``items`` into (new, changed, unchanged) against stored hashes.
+
+    ``force`` treats every already-stored entry as changed, which re-embeds the
+    collection without deleting it — useful when something outside the
+    fingerprint has changed.
+    """
     new: list[CuratedItem] = []
     changed: list[CuratedItem] = []
     unchanged: list[CuratedItem] = []
@@ -106,7 +131,7 @@ def plan(
         previous = existing.get(item.id)
         if previous is None:
             new.append(item)
-        elif previous != content_hash(item.embedding_text):
+        elif force or previous != content_hash(item.embedding_text, fingerprint):
             changed.append(item)
         else:
             unchanged.append(item)
@@ -119,18 +144,27 @@ def sync_collection(
     collection: str,
     items: list[CuratedItem],
     *,
+    settings: Settings | None = None,
     dry_run: bool = False,
+    force: bool = False,
 ) -> SyncSummary:
     """Embed and upsert only new/changed entries; leave unchanged rows untouched."""
+    from app.config import get_settings
+
+    resolved = settings or get_settings()
+    fingerprint = embedding_fingerprint(resolved)
+
     with session_factory() as session:
         existing = _existing_hashes(session, collection)
 
-    new, changed, unchanged = plan(items, existing)
+    new, changed, unchanged = plan(items, existing, fingerprint, force=force)
     to_embed = new + changed
 
     if not dry_run and to_embed:
         records = build_records(embedder, to_embed)
-        PgVectorStore(session_factory, collection).upsert(records)
+        # The same fingerprint is used for writing, so a subsequent diff of an
+        # untouched collection reports everything as unchanged.
+        PgVectorStore(session_factory, collection, fingerprint).upsert(records)
 
     return SyncSummary(
         collection=collection,

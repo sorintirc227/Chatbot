@@ -1,4 +1,6 @@
-FROM python:3.11-slim
+# Must satisfy `requires-python` in pyproject.toml; CI builds this image so the
+# two cannot drift apart again.
+FROM python:3.12-slim
 
 # Avoid interactive prompts and .pyc noise; unbuffered logs for containers.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -7,13 +9,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install dependencies first for better layer caching.
+# The distribution covers both `app` and `scripts`, and declares the faq-*
+# console entry points against `scripts.*`. Both packages must therefore be
+# present before `pip install .`; installing earlier would publish entry points
+# whose modules are missing from the wheel.
 COPY pyproject.toml README.md ./
 COPY app ./app
+COPY scripts ./scripts
 RUN pip install --upgrade pip && pip install .
 
+# Runtime data, copied after the install so knowledge-base edits do not
+# invalidate the dependency layer.
 COPY data ./data
-COPY scripts ./scripts
 
 EXPOSE 8000
 

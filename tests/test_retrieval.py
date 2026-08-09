@@ -41,3 +41,27 @@ def test_off_topic_query_scores_low() -> None:
     off_topic = store.search(embedder.embed_query("chocolate cake recipe"), top_k=1)[0]
 
     assert on_topic.score > off_topic.score
+
+
+def test_openai_embedder_translates_client_failures() -> None:
+    """Raw client exceptions become ProviderError at the embedding boundary."""
+    import pytest
+
+    from app.core.exceptions import ProviderError
+    from app.core.providers import OpenAIEmbedder
+
+    def boom() -> list[float]:
+        raise RuntimeError("connection reset")
+
+    # _call is a staticmethod, so the translation can be exercised without
+    # constructing a client or holding an API key.
+    with pytest.raises(ProviderError, match="Embedding request failed"):
+        OpenAIEmbedder._call(boom)
+
+    # ProviderError raised inside (e.g. the dimension check) passes through
+    # unchanged rather than being double-wrapped.
+    def already_provider_error() -> list[float]:
+        raise ProviderError("dimension mismatch")
+
+    with pytest.raises(ProviderError, match="dimension mismatch"):
+        OpenAIEmbedder._call(already_provider_error)

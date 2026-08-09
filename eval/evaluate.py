@@ -57,6 +57,12 @@ class Evaluated:
     item: GoldenItem
     top_hit: SearchHit | None
     top_score: float
+    hits: tuple[SearchHit, ...] = ()
+
+    @property
+    def runner_up_score(self) -> float | None:
+        """Similarity of the second-ranked candidate, if there is one."""
+        return self.hits[1].score if len(self.hits) > 1 else None
 
 
 def load_golden(path: Path) -> list[GoldenItem]:
@@ -81,7 +87,7 @@ def evaluate(items: list[GoldenItem], top_k: int) -> list[Evaluated]:
     for item in items:
         hits = store.search(embedder.embed_query(item.query), top_k)
         top = hits[0] if hits else None
-        results.append(Evaluated(item, top, top.score if top else 0.0))
+        results.append(Evaluated(item, top, top.score if top else 0.0, tuple(hits)))
     return results
 
 
@@ -92,6 +98,31 @@ def retrieval_accuracy(results: list[Evaluated]) -> tuple[int, int, list[Evaluat
         r for r in local if r.top_hit is None or r.top_hit.source_id not in r.item.expected_ids
     ]
     return len(local) - len(misses), len(local), misses
+
+
+def recall_at_k(results: list[Evaluated], k: int) -> tuple[int, int]:
+    """How often the expected entry appears anywhere in the top ``k``."""
+    local = [r for r in results if r.item.kind == "local"]
+    found = sum(1 for r in local if any(hit.source_id in r.item.expected_ids for hit in r.hits[:k]))
+    return found, len(local)
+
+
+def rank_margins(results: list[Evaluated]) -> list[tuple[float, str, str]]:
+    """(margin, query, runner-up question) for correctly-answered local queries.
+
+    A small margin marks a query where the best and second-best entries are
+    nearly tied — the situation in which a rerank stage would start to earn its
+    keep. Sorted tightest first.
+    """
+    rows: list[tuple[float, str, str]] = []
+    for r in results:
+        if r.item.kind != "local" or r.top_hit is None:
+            continue
+        runner_up = r.runner_up_score
+        if runner_up is None:
+            continue
+        rows.append((r.top_score - runner_up, r.item.query, r.hits[1].question))
+    return sorted(rows)
 
 
 def sweep_thresholds(
@@ -141,6 +172,20 @@ def report(results: list[Evaluated]) -> None:
                 f"(expected {list(r.item.expected_ids)}, score {r.top_score:.3f})"
             )
 
+    depth = max((len(r.hits) for r in results), default=1)
+    if depth > 1:
+        found, total_local = recall_at_k(results, depth)
+        print(
+            f"Recall@{depth} (expected entry anywhere in top {depth}): "
+            f"{found}/{total_local} ({found / total_local:.0%})"
+        )
+        margins = rank_margins(results)
+        if margins:
+            print("\nTightest top-1 vs top-2 margins (rerank would matter here):")
+            for margin, query, runner_up in margins[:5]:
+                print(f"  {margin:.3f}  {query!r}")
+                print(f"           runner-up: {runner_up!r}")
+
     print("\nTop-1 score distribution by expected route:")
     for kind in ("local", "fallback", "refuse"):
         print(f"  {kind:9s}: {_score_distribution(results, kind)}")
@@ -162,7 +207,16 @@ def report(results: list[Evaluated]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate retrieval and routing.")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
-    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help=(
+            "Retrieval depth for diagnostics. Deliberately deeper than the "
+            "runtime TOP_K: recall@k and rank margins are what justify the "
+            "runtime setting."
+        ),
+    )
     args = parser.parse_args()
 
     items = load_golden(args.dataset)

@@ -59,11 +59,20 @@ class VectorStore(Protocol):
         ...
 
 
-def content_hash(text: str) -> str:
-    """Stable hash of embedding text, used to detect unchanged entries."""
+def content_hash(text: str, fingerprint: str = "") -> str:
+    """Stable hash identifying *how* a stored vector was produced.
+
+    The hash covers the embedding text **and** a ``fingerprint`` describing the
+    embedding configuration (backend, model, dimensionality). Hashing the text
+    alone would make a model swap invisible to the incremental sync: the FAQ
+    wording would be unchanged, every row would look up to date, and the store
+    would silently keep vectors from the previous model. Including the
+    configuration means changing the model or its dimensionality correctly marks
+    every row as stale.
+    """
     from hashlib import sha256
 
-    return sha256(text.encode()).hexdigest()
+    return sha256(f"{fingerprint}\x00{text}".encode()).hexdigest()
 
 
 class InMemoryVectorStore:
@@ -122,9 +131,13 @@ class PgVectorStore:
         self,
         session_factory: Callable[[], Session],
         collection: str = "default",
+        fingerprint: str = "",
     ) -> None:
         self._session_factory = session_factory
         self._collection = collection
+        # Must match the fingerprint used when diffing (see ingestion.manage),
+        # otherwise stored and recomputed hashes could never agree.
+        self._fingerprint = fingerprint
 
     def upsert(self, records: Sequence[VectorRecord]) -> int:
         from sqlalchemy.dialects.postgresql import insert
@@ -142,7 +155,7 @@ class PgVectorStore:
                 "answer": record.answer,
                 "category": record.category,
                 "embedding_text": record.embedding_text,
-                "content_hash": content_hash(record.embedding_text),
+                "content_hash": content_hash(record.embedding_text, self._fingerprint),
                 "embedding": record.embedding,
             }
             for record in records

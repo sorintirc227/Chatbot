@@ -56,7 +56,12 @@ class Settings(BaseSettings):
     # confidently wrong KB answer is worse than falling through to the LLM. The
     # residual recall gap is absorbed by the grounded relevance check.
     similarity_threshold: float = Field(0.55, ge=0.0, le=1.0)
-    top_k: int = 5
+    # Only the best match is used. Retrieval accuracy@1 is at ceiling on the
+    # evaluation set and competing entries are well separated, so a rerank stage
+    # would add LLM calls and a candidate-blending risk for no measurable gain
+    # (see README, "Retrieval depth"). Raising this is the first step if the
+    # knowledge base grows enough for semantic collisions to matter.
+    top_k: int = Field(1, ge=1)
     # Decision: local hits are re-phrased against the user's wording via grounded
     # generation (RAG). Set False to return the stored answer verbatim instead.
     personalize_local_answers: bool = True
