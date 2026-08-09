@@ -89,7 +89,36 @@ jobs:
       - name: Build image
         run: docker build -t semantic-faq-assistant:ci .
 
-      - name: Console entry points are installed and importable
+      - name: Packaging — modules and console entry points are installed
+        # Deliberately avoids importing app.main: that module constructs the
+        # application at import time (the `uvicorn app.main:app` convention), so
+        # it requires full configuration and would test wiring rather than
+        # packaging. Importing the routes plus running the console scripts'
+        # --help proves the wheel shipped both packages and that the faq-*
+        # entry points resolve, without needing an API key.
         run: |
-          docker run --rm semantic-faq-assistant:ci \
-            python -c "import scripts.create_embeddings, app.main; print('packaging OK')"
+          docker run --rm semantic-faq-assistant:ci python -c \
+            "import app.api.routes, scripts.create_embeddings; print('modules OK')"
+          docker run --rm semantic-faq-assistant:ci faq-create-embeddings --help > /dev/null
+          docker run --rm semantic-faq-assistant:ci faq-update-embeddings --help > /dev/null
+          docker run --rm semantic-faq-assistant:ci faq-add-collection --help > /dev/null
+          echo "entry points OK"
+
+      - name: Smoke — the app starts and serves /health
+        # The one check that does need configuration. Offline backends keep it
+        # free of any API key or database.
+        run: |
+          docker run -d --name faq-smoke -p 8000:8000 \
+            -e OPENAI_API_KEY=not-used-in-ci \
+            -e EMBEDDING_BACKEND=stub \
+            -e CHAT_BACKEND=fake \
+            -e VECTOR_STORE=memory \
+            -e API_TOKEN=ci-token \
+            semantic-faq-assistant:ci
+          for _ in $(seq 1 30); do
+            if curl -sf http://localhost:8000/health > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://localhost:8000/health | grep -q '"ok"'
+          docker logs faq-smoke
+          docker rm -f faq-smoke
