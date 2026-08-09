@@ -291,6 +291,17 @@ cases (e.g. "secure password" retrieving the password-reset entry; "account
 hacked" retrieving deactivate) that real embeddings resolve — and that the
 relevance-check guardrail backstops when they do occur.
 
+**How to read these numbers.** They are *development-set* results, not a claim of
+real-world semantic accuracy. The golden queries were written by the author with
+the knowledge base in view, over 31 indexed entries, and the same set was used to
+choose the threshold — so the set is small, non-independent, and subject to
+selection bias, and the 100% figure should be read as "no residual retrieval
+failures on the queries used for calibration" rather than as a generalisation.
+Its purpose is to make the threshold choice reproducible and to compare two
+embedding strategies under identical conditions, not to benchmark the system.
+Honest validation would need a held-out set written by someone else, ideally
+drawn from real user phrasings.
+
 What a fuller evaluation would add (beyond scope here): an LLM-graded rubric for
 answer faithfulness/groundedness (RAGAS-style) on the local and fallback paths, a
 larger human-labelled query set, and a red-team suite scoring injection

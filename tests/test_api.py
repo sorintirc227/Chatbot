@@ -42,14 +42,15 @@ def test_local_match_is_returned(client: TestClient, auth_header: dict[str, str]
     assert body["score"] >= 0.1
 
 
-def test_upstream_llm_failure_returns_502(client: TestClient, auth_header: dict[str, str]) -> None:
+def test_provider_failure_returns_502(client: TestClient, auth_header: dict[str, str]) -> None:
     from app.api.deps import get_answer_service
+    from app.core.exceptions import ProviderError
 
-    class _Boom:
+    class _Down:
         def answer(self, question: str):
-            raise RuntimeError("simulated LLM outage")
+            raise ProviderError("simulated upstream outage")
 
-    client.app.dependency_overrides[get_answer_service] = lambda: _Boom()
+    client.app.dependency_overrides[get_answer_service] = lambda: _Down()
     try:
         response = client.post(
             "/ask-question",
@@ -61,6 +62,27 @@ def test_upstream_llm_failure_returns_502(client: TestClient, auth_header: dict[
 
     assert response.status_code == 502
     assert "temporarily unavailable" in response.json()["detail"].lower()
+
+
+def test_unexpected_defect_returns_500(client: TestClient, auth_header: dict[str, str]) -> None:
+    # A bug in our own code must not masquerade as an upstream outage.
+    from app.api.deps import get_answer_service
+
+    class _Boom:
+        def answer(self, question: str):
+            raise RuntimeError("a genuine defect")
+
+    client.app.dependency_overrides[get_answer_service] = lambda: _Boom()
+    try:
+        response = client.post(
+            "/ask-question",
+            json={"user_question": "how do I reset my password"},
+            headers=auth_header,
+        )
+    finally:
+        client.app.dependency_overrides.clear()
+
+    assert response.status_code == 500
 
 
 def test_off_topic_question_is_refused(client: TestClient, auth_header: dict[str, str]) -> None:

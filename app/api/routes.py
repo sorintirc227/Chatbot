@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import get_answer_service, require_token
 from app.api.schemas import AskRequest, AskResponse
+from app.core.exceptions import InvalidModelOutputError, ProviderError
 from app.core.router import AnswerService
 
 logger = logging.getLogger(__name__)
@@ -42,13 +43,21 @@ def ask_question(
     """Answer a user question via the semantic router."""
     try:
         result = service.answer(payload.user_question)
-    except Exception:
-        # Upstream LLM/network failures and malformed model output are contained
-        # here so the caller gets a clean error instead of a stack trace.
-        logger.exception("Answering failed for a request.")
+    except (ProviderError, InvalidModelOutputError):
+        # Expected upstream problems: the provider was unreachable/failing, or it
+        # returned output that failed validation. These are not our defects.
+        logger.warning("Upstream provider problem while answering.", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The assistant is temporarily unavailable. Please try again.",
+        ) from None
+    except Exception:
+        # Anything else is a defect in this application and must not masquerade
+        # as an upstream outage.
+        logger.exception("Unhandled error while answering.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal error.",
         ) from None
 
     return AskResponse(

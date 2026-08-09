@@ -23,6 +23,8 @@ import math
 import re
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from app.core.exceptions import ProviderError
+
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -131,23 +133,39 @@ class OpenAIEmbedder:
 
     ``langchain-openai`` is imported lazily so that importing this module (and
     running the offline test suite) never requires the package or an API key.
+
+    The configured dimensionality is passed through to the API (the
+    ``text-embedding-3-*`` models support truncated output) and every returned
+    vector is validated against it. Without that check a mismatch would surface
+    much later as an opaque database error on insert, since the pgvector column
+    width is fixed at ``EMBEDDING_DIMENSIONS``.
     """
 
     def __init__(self, model: str, api_key: str, dimensions: int) -> None:
         from langchain_openai import OpenAIEmbeddings
 
         self._dimensions = dimensions
-        self._client = OpenAIEmbeddings(model=model, api_key=api_key)
+        self._client = OpenAIEmbeddings(model=model, api_key=api_key, dimensions=dimensions)
 
     @property
     def dimensions(self) -> int:
         return self._dimensions
 
+    def _check(self, vectors: list[list[float]]) -> list[list[float]]:
+        for vector in vectors:
+            if len(vector) != self._dimensions:
+                raise ProviderError(
+                    f"Embedding provider returned a {len(vector)}-dimensional "
+                    f"vector; expected {self._dimensions}. Check EMBEDDING_MODEL "
+                    f"and EMBEDDING_DIMENSIONS."
+                )
+        return vectors
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._client.embed_documents(texts)
+        return self._check(self._client.embed_documents(texts))
 
     def embed_query(self, text: str) -> list[float]:
-        return self._client.embed_query(text)
+        return self._check([self._client.embed_query(text)])[0]
 
 
 def build_embedder(settings: Settings) -> Embedder:

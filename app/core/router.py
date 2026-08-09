@@ -41,6 +41,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableBranch, RunnableLambda
 
+from app.core.exceptions import ProviderError
 from app.core.guardrails import is_no_answer, scan_input, validate_output
 from app.core.prompts import (
     COMPLIANCE_MESSAGE,
@@ -81,18 +82,33 @@ class RouterResult:
     score: float | None
 
 
+def _invoke_chain(chain: Runnable[dict[str, str], str], payload: dict[str, str]) -> str:
+    """Invoke an LLM chain, translating upstream failures into ProviderError."""
+    try:
+        return chain.invoke(payload)
+    except Exception as exc:  # network, auth, rate limit, provider outage
+        raise ProviderError(str(exc)) from exc
+
+
 def classify_scope(chat_model: BaseChatModel, question: str) -> bool:
     """Return whether ``question`` is an in-domain support question.
 
-    Parsing fails closed: anything not clearly IN_SCOPE is treated as out of
-    scope, the safer default for a guarded system.
+    The verdict is matched by strict equality after normalising surrounding
+    whitespace and punctuation. Substring matching would fail *open*: a reply
+    such as "this is not IN_SCOPE" contains the token while meaning the
+    opposite. Anything that is not exactly ``IN_SCOPE`` — including verbose,
+    hedged, or malformed replies — is treated as out of scope, which is the
+    safe default for a gate that guards the fallback path.
     """
     prompt = ChatPromptTemplate.from_messages(
         [("system", SCOPE_SYSTEM_PROMPT), ("human", "{question}")]
     )
     chain = prompt | chat_model | StrOutputParser()
-    verdict = chain.invoke({"question": question}).strip().upper()
-    return "IN_SCOPE" in verdict and "OUT_OF_SCOPE" not in verdict
+    verdict = _invoke_chain(chain, {"question": question})
+    normalised = verdict.strip().strip(".!\"'`").upper()
+    if normalised != "IN_SCOPE":
+        logger.debug("Scope gate verdict %r -> out of scope", verdict)
+    return normalised == "IN_SCOPE"
 
 
 def _grounded_answer(chat_model: BaseChatModel, question: str, context: str) -> str:
@@ -100,7 +116,7 @@ def _grounded_answer(chat_model: BaseChatModel, question: str, context: str) -> 
         [("system", GROUNDED_SYSTEM_PROMPT), ("human", "{question}")]
     )
     chain = prompt | chat_model | StrOutputParser()
-    return validate_output(chain.invoke({"question": question, "context": context}))
+    return validate_output(_invoke_chain(chain, {"question": question, "context": context}))
 
 
 def _fallback_answer(chat_model: BaseChatModel, question: str) -> str:
@@ -108,7 +124,7 @@ def _fallback_answer(chat_model: BaseChatModel, question: str) -> str:
         [("system", FALLBACK_SYSTEM_PROMPT), ("human", "{question}")]
     )
     chain = prompt | chat_model | StrOutputParser()
-    return validate_output(chain.invoke({"question": question}))
+    return validate_output(_invoke_chain(chain, {"question": question}))
 
 
 def _build_branch(
@@ -168,17 +184,29 @@ class AnswerService:
         is_confident = best is not None and score >= self._settings.similarity_threshold
 
         grounded_answer: str | None = None
-        if is_confident:
-            assert best is not None
+        if best is not None and is_confident:
             if self._settings.personalize_local_answers:
-                candidate = _grounded_answer(self._chat_model, question, best.answer)
-                # Layer 2: relevance check. A keyword-only match yields the
-                # sentinel; demote it and re-route instead of fabricating.
-                if is_no_answer(candidate):
-                    logger.info("Relevance check failed; demoting local match.")
-                    is_confident = False
+                try:
+                    candidate = _grounded_answer(self._chat_model, question, best.answer)
+                except Exception:
+                    # Graceful degradation: we already hold a correct, confidently
+                    # retrieved answer. A failure to *rephrase* it must not cost the
+                    # user the answer, so fall back to the stored text — equivalent
+                    # to serving this request with personalization disabled.
+                    logger.warning(
+                        "Personalization failed for a confident match; "
+                        "serving the stored answer verbatim.",
+                        exc_info=True,
+                    )
+                    grounded_answer = best.answer
                 else:
-                    grounded_answer = candidate
+                    # Layer 2: relevance check. A keyword-only match yields the
+                    # sentinel; demote it and re-route instead of fabricating.
+                    if is_no_answer(candidate):
+                        logger.info("Relevance check failed; demoting local match.")
+                        is_confident = False
+                    else:
+                        grounded_answer = candidate
             else:
                 grounded_answer = best.answer  # verbatim; no LLM relevance gate
 

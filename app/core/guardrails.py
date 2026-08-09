@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 
+from app.core.exceptions import InvalidModelOutputError
 from app.core.prompts import NO_ANSWER_SENTINEL
 
 # --- Input layer: injection markers ----------------------------------------
@@ -104,8 +105,8 @@ def validate_output(text: str) -> str:
     """Return cleaned model output, rejecting empty output and prompt leaks."""
     cleaned = text.strip()
     if not cleaned:
-        raise ValueError("Language model returned an empty answer.")
+        raise InvalidModelOutputError("Language model returned an empty answer.")
     lowered = cleaned.lower()
     if any(canary in lowered for canary in _PROMPT_LEAK_CANARIES):
-        raise ValueError("Language model output appears to leak system instructions.")
+        raise InvalidModelOutputError("Language model output appears to leak system instructions.")
     return cleaned

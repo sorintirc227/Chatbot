@@ -55,8 +55,23 @@ class SyncSummary:
 
 
 def ensure_schema(engine: Engine) -> None:
-    """Create the pgvector extension and tables if they do not exist."""
-    from app.db.models import Base
+    """Create the pgvector extension and tables if they do not exist.
+
+    Also guards against the one silent inconsistency in this design: the ORM
+    column width is fixed at import time from ``EMBEDDING_DIMENSIONS`` while the
+    embedder uses ``Settings.embedding_dimensions``. If the two disagree, fail
+    loudly here rather than on an opaque insert error later.
+    """
+    from app.config import get_settings
+    from app.db.models import EMBEDDING_DIM, Base
+
+    configured = get_settings().embedding_dimensions
+    if configured != EMBEDDING_DIM:
+        raise ValueError(
+            f"Embedding dimension mismatch: settings={configured} but the table "
+            f"column is {EMBEDDING_DIM}. Set EMBEDDING_DIMENSIONS in the "
+            f"environment before import so both agree."
+        )
 
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))

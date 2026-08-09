@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.exceptions import InvalidModelOutputError
 from app.core.guardrails import is_no_answer, scan_input, validate_output
 
 
@@ -52,13 +53,13 @@ def test_is_no_answer(text: str, expected: bool) -> None:
 
 
 def test_validate_output_rejects_empty() -> None:
-    with pytest.raises(ValueError, match="empty answer"):
+    with pytest.raises(InvalidModelOutputError, match="empty answer"):
         validate_output("   ")
 
 
 def test_validate_output_rejects_prompt_leak() -> None:
     leak = "As a routing classifier, my reference context says..."
-    with pytest.raises(ValueError, match="leak"):
+    with pytest.raises(InvalidModelOutputError, match="leak"):
         validate_output(leak)
 
 

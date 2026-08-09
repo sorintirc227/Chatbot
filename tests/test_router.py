@@ -14,6 +14,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from app.config import get_settings
+from app.core.exceptions import InvalidModelOutputError
 from app.core.prompts import COMPLIANCE_MESSAGE
 from app.core.retrieval import SearchHit, VectorRecord
 from app.core.router import AnswerService, classify_scope
@@ -71,7 +72,12 @@ def _service(hits, responses, **overrides):
         ("IN_SCOPE", True),
         ("OUT_OF_SCOPE", False),
         ("in_scope", True),
+        ("  IN_SCOPE  ", True),  # surrounding whitespace tolerated
+        ("IN_SCOPE.", True),  # trailing punctuation tolerated
         ("garbage", False),  # fails closed
+        # Substring matching would fail *open* on these; strict equality must not.
+        ("This is not IN_SCOPE", False),
+        ("I think IN_SCOPE is right", False),
     ],
 )
 def test_classify_scope_parsing(verdict: str, expected: bool) -> None:
@@ -181,5 +187,27 @@ def test_empty_llm_answer_raises() -> None:
         responses=["IN_SCOPE", "   "],
         similarity_threshold=0.5,
     )
-    with pytest.raises(ValueError, match="empty answer"):
+    with pytest.raises(InvalidModelOutputError, match="empty answer"):
         service.answer("can I change my account region")
+
+
+def test_personalization_failure_degrades_to_stored_answer() -> None:
+    """A failure to rephrase must not cost the user a correctly retrieved answer."""
+
+    class _FailingChat(FakeListChatModel):
+        def _call(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise RuntimeError("upstream rephrasing outage")
+
+    settings = get_settings().model_copy(
+        update={"similarity_threshold": 0.5, "personalize_local_answers": True}
+    )
+    service = AnswerService(
+        embedder=_FakeEmbedder(),
+        store=_FakeStore([_hit(0.9)]),
+        chat_model=_FailingChat(responses=["unused"]),
+        settings=settings,
+    )
+
+    result = service.answer("how do I restore defaults")
+    assert result.source == "local"
+    assert result.answer == "In the account settings, click 'Restore Default'."

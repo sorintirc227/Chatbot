@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality:
+    name: Lint, type-check, test
+    runs-on: ubuntu-latest
+
+    # A live pgvector instance so the database path is exercised in CI, not just
+    # the offline in-memory backend.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: faq
+          POSTGRES_PASSWORD: faq
+          POSTGRES_DB: faq
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U faq"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint (ruff)
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Type-check (mypy)
+        run: mypy app
+
+      - name: Tests (offline backends)
+        run: pytest -q
+
+      - name: Integration — pgvector ingestion and search
+        # Uses the deterministic stub embedder, so this needs no API key and
+        # spends no quota, while still exercising the real SQL path: schema
+        # creation, upsert, the incremental hash-diff, and cosine search.
+        env:
+          OPENAI_API_KEY: not-used-in-ci
+          EMBEDDING_BACKEND: stub
+          CHAT_BACKEND: fake
+          VECTOR_STORE: pgvector
+          EMBEDDING_DIMENSIONS: "1024"
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USER: faq
+          POSTGRES_PASSWORD: faq
+          POSTGRES_DB: faq
+        run: |
+          python -m scripts.create_embeddings
+          # Re-running must embed nothing: proves the hash-diff is working.
+          python -m scripts.update_embeddings | tee /tmp/update.log
+          grep -q "embeddings_computed=0" /tmp/update.log

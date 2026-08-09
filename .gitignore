@@ -15,3 +15,12 @@ venv/
 
 # Local data artefacts
 *.sqlite3
+
+# macOS
+.DS_Store
+
+# Keys / certificates (never commit)
+*.pem
+*.key
+id_rsa*
+id_ed25519*
