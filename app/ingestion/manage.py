@@ -90,7 +90,9 @@ def _existing_hashes(session: Session, collection: str) -> dict[int, str]:
     rows = session.execute(
         select(KBEntry.source_id, KBEntry.content_hash).where(KBEntry.collection == collection)
     ).all()
-    return dict(rows)
+    # Built explicitly rather than via dict(rows): SQLAlchemy Row objects are
+    # tuple-like at runtime but are not typed as tuples.
+    return {row.source_id: row.content_hash for row in rows}
 
 
 def plan(

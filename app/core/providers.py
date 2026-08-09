@@ -145,7 +145,7 @@ class OpenAIEmbedder:
         from langchain_openai import OpenAIEmbeddings
 
         self._dimensions = dimensions
-        self._client = OpenAIEmbeddings(model=model, api_key=api_key, dimensions=dimensions)
+        self._client = OpenAIEmbeddings(model=model, openai_api_key=api_key, dimensions=dimensions)
 
     @property
     def dimensions(self) -> int:
@@ -197,6 +197,6 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
 
     return ChatOpenAI(
         model=settings.chat_model,
-        api_key=settings.openai_api_key.get_secret_value(),
+        openai_api_key=settings.openai_api_key.get_secret_value(),
         temperature=settings.llm_temperature,
     )

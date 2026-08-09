@@ -7,7 +7,7 @@ name = "semantic-faq-assistant"
 version = "0.1.0"
 description = "Semantic FAQ assistant: embedding retrieval over a curated KB with a guarded LLM fallback."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 
 # Runtime dependencies.
@@ -53,7 +53,7 @@ include = ["app*", "scripts*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # A pragmatic, non-noisy rule set: pyflakes/pycodestyle, import sorting,
@@ -65,7 +65,7 @@ ignore = ["E501"]  # line length is enforced by the formatter, not the linter
 docstring-code-format = true
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 warn_unused_ignores = true
 warn_redundant_casts = true
 disallow_untyped_defs = true
