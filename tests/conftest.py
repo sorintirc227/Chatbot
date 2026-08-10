@@ -27,9 +27,13 @@ _TEST_ENV = {
     # grounded/personalized path is exercised in the router tests with an
     # injected fake chat model.
     "PERSONALIZE_LOCAL_ANSWERS": "false",
-    # Low threshold suited to the lexical stub embedder; production values are
-    # calibrated separately against real embeddings.
-    "SIMILARITY_THRESHOLD": "0.1",
+    # Chosen to sit in the gap between the stub embedder's score bands rather
+    # than close to either: near-verbatim queries land around 0.7, unrelated
+    # ones near 0.0-0.15 (hash collisions put a floor under "unrelated", and
+    # that floor moves with the vector width). A mid-gap value keeps the suite
+    # robust to that. Production thresholds are calibrated separately against
+    # real embeddings -- see eval/evaluate.py.
+    "SIMILARITY_THRESHOLD": "0.3",
 }
 
 

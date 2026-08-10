@@ -211,3 +211,28 @@ def test_personalization_failure_degrades_to_stored_answer() -> None:
     result = service.answer("how do I restore defaults")
     assert result.source == "local"
     assert result.answer == "In the account settings, click 'Restore Default'."
+
+
+def test_defect_during_personalization_is_not_masked(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Graceful degradation must not swallow bugs in our own code.
+
+    Upstream failures are normalised to ProviderError before reaching the
+    degradation handler, so anything else escaping _grounded_answer is a defect
+    and must propagate (surfacing as a 500) rather than being hidden behind the
+    stored answer.
+    """
+    import app.core.router as router_module
+
+    def boom(*args: object, **kwargs: object) -> str:
+        raise TypeError("bug in our own prompt-building code")
+
+    monkeypatch.setattr(router_module, "_grounded_answer", boom)
+
+    service = _service(
+        [_hit(0.9)],
+        responses=["unused"],
+        similarity_threshold=0.5,
+        personalize_local_answers=True,
+    )
+    with pytest.raises(TypeError, match="bug in our own"):
+        service.answer("how do I restore defaults")

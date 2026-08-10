@@ -191,7 +191,9 @@ class OpenAIEmbedder:
 def build_embedder(settings: Settings) -> Embedder:
     """Construct the embedder selected by configuration."""
     if settings.embedding_backend == "stub":
-        return StubEmbedder()
+        # Respects the configured dimensionality like the real embedder, so the
+        # selected backend never silently disagrees with the pgvector column.
+        return StubEmbedder(settings.embedding_dimensions)
     return OpenAIEmbedder(
         model=settings.embedding_model,
         api_key=settings.openai_api_key.get_secret_value(),

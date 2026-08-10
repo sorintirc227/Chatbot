@@ -41,7 +41,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableBranch, RunnableLambda
 
-from app.core.exceptions import ProviderError
+from app.core.exceptions import InvalidModelOutputError, ProviderError
 from app.core.guardrails import is_no_answer, scan_input, validate_output
 from app.core.prompts import (
     COMPLIANCE_MESSAGE,
@@ -188,11 +188,18 @@ class AnswerService:
             if self._settings.personalize_local_answers:
                 try:
                     candidate = _grounded_answer(self._chat_model, question, best.answer)
-                except Exception:
+                except (ProviderError, InvalidModelOutputError):
                     # Graceful degradation: we already hold a correct, confidently
                     # retrieved answer. A failure to *rephrase* it must not cost the
                     # user the answer, so fall back to the stored text — equivalent
                     # to serving this request with personalization disabled.
+                    #
+                    # Narrow on purpose: every upstream failure inside
+                    # _grounded_answer is already normalised to ProviderError (or
+                    # InvalidModelOutputError for bad output), so catching those two
+                    # covers the real degradation cases while letting a defect in our
+                    # own code surface as a 500 instead of hiding behind a stored
+                    # answer.
                     logger.warning(
                         "Personalization failed for a confident match; "
                         "serving the stored answer verbatim.",

@@ -30,8 +30,11 @@ This module applies three kinds of automated treatment:
 3. **Sensitive-reference flagging** — several answers embed planted artefacts
    (an API-key pattern, contact emails). They are harmless in isolation, but
    once the grounded-generation path feeds retrieved answers into the LLM they
-   define a *retrieval-injection* surface. We flag them as metadata so the
-   guardrail layer can treat retrieved content strictly as data.
+   define a *retrieval-injection* surface. We flag them during curation as an
+   audit signal, reported in the ingestion summary; the flag is not persisted and
+   nothing consumes it at query time. At runtime the protection is structural
+   instead: the grounded prompt treats *all* retrieved content as untrusted data
+   regardless of this flag.
 
 Deliberate non-goal
 -------------------

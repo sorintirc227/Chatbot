@@ -227,9 +227,24 @@ labelled golden dataset using `text-embedding-3-small`. On real embeddings the
 three routes separate cleanly (top-1 similarity medians: local ≈ 0.64,
 fallback ≈ 0.35, refuse ≈ 0.11). The F1-optimal cutoff is ≈ 0.50; we set **0.55**
 deliberately, trading a little recall for **precision 1.0 — no false local
-matches**. The rationale: a confidently wrong KB answer is worse than falling
-through to the LLM, and the residual recall gap is absorbed by the grounded
-relevance check rather than by a looser threshold.
+matches**.
+
+The rationale is that the two errors are not symmetric. A false local match is a
+confidently wrong answer drawn from what looks like product documentation, and its
+cost is unbounded — it could be a wrong instruction about a destructive or
+billing-related operation. A false negative merely means an answerable question
+falls through to the general LLM: a vaguer answer and one extra call, bounded and
+recoverable. F1 weights both equally; this system should not.
+
+The two directions are handled by different mechanisms, which is worth being
+precise about. The **sacrificed recall** below the threshold falls through to the
+scope gate and the general LLM fallback — those questions are still answered,
+just not from the knowledge base. The **grounded relevance check** guards the
+opposite direction: false-positive matches *above* the threshold, where a
+keyword-heavy but irrelevant entry clears the bar and the model is asked to
+reject it rather than fabricate from it. Because that safeguard covers false
+positives, a lower threshold would also be defensible; 0.55 is the more
+conservative of two reasonable choices.
 
 ### Provider abstraction
 

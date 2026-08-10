@@ -58,7 +58,7 @@ def test_local_match_is_returned(client: TestClient, auth_header: dict[str, str]
     assert body["source"] == "local"
     assert "restore" in body["matched_question"].lower()
     assert body["answer"]
-    assert body["score"] >= 0.1
+    assert body["score"] >= 0.3
 
 
 def test_provider_failure_returns_502(client: TestClient, auth_header: dict[str, str]) -> None:

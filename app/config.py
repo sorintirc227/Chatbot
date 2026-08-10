@@ -33,8 +33,10 @@ class Settings(BaseSettings):
         ...,
         description="OpenAI API key. Supplied by the environment; never committed.",
     )
-    # Backend selectors decouple the app from concrete providers. Production
-    # defaults to OpenAI + pgvector; tests and offline dev use "stub" + "memory".
+    # Backend selectors decouple the app from concrete providers. OpenAI is the
+    # default provider; the vector store defaults to "memory" so the app runs
+    # with no database, while docker-compose selects "pgvector" explicitly.
+    # Tests and offline development use "stub" + "fake" + "memory".
     embedding_backend: Literal["openai", "stub"] = "openai"
     chat_backend: Literal["openai", "fake"] = "openai"
     vector_store: Literal["pgvector", "memory"] = "memory"
@@ -49,12 +51,18 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
 
     # --- Retrieval / routing ------------------------------------------------
-    # Cosine *similarity* in [0, 1] (higher = more similar). Retrieval computes
-    # similarity = 1 - cosine_distance. Calibrated with eval/evaluate.py against
-    # the golden dataset using text-embedding-3-small: 0.55 gives precision 1.0
-    # (no false local matches) at recall 0.87 — a precision-first choice, since a
-    # confidently wrong KB answer is worse than falling through to the LLM. The
-    # residual recall gap is absorbed by the grounded relevance check.
+    # Cosine similarity in [-1, 1] (higher = more similar); retrieval computes
+    # similarity = 1 - cosine_distance. The threshold itself is constrained to
+    # [0, 1] because a negative acceptance threshold is never useful here.
+    #
+    # Calibrated with eval/evaluate.py against the golden dataset using
+    # text-embedding-3-small: 0.55 gives precision 1.0 (no false local matches)
+    # at recall 0.87, against an F1 optimum near 0.50. This is a precision-first
+    # choice: a confidently wrong KB answer is worse than falling through to the
+    # LLM. The sacrificed recall becomes false negatives that fall through to the
+    # scope gate and the general LLM fallback -- they are still answered, just
+    # not from the knowledge base. Separately, the grounded relevance check
+    # guards the other direction: false-positive matches *above* the threshold.
     similarity_threshold: float = Field(0.55, ge=0.0, le=1.0)
     # Only the best match is used. Retrieval accuracy@1 is at ceiling on the
     # evaluation set and competing entries are well separated, so a rerank stage
